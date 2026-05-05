@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>等身大パネル分割メーカー Pro v7</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+    <style>
+        :root { --primary: #007bff; --success: #28a745; }
+        body { font-family: sans-serif; margin: 0; background: #f0f2f5; color: #333; }
+        .container { max-width: 1000px; margin: 0 auto; padding: 20px; }
+        .card { background: white; padding: 25px; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
+        
+        /* UIパーツ */
+        .step-container { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 25px; }
+        .step-btn { flex: 1; min-width: 140px; padding: 12px; border: 2px solid #e0e0e0; border-radius: 10px; background: white; cursor: pointer; text-align: center; font-weight: bold; }
+        .step-btn.active { border-color: var(--primary); background: #e7f3ff; color: var(--primary); }
+        .step-btn.done { border-color: var(--success); color: var(--success); }
+        .step-btn.done::after { content: " ✓"; }
+
+        .config-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 25px; }
+        .input-group { display: flex; flex-direction: column; gap: 5px; }
+        input { padding: 12px; border: 1px solid #ccc; border-radius: 8px; font-size: 16px; }
+
+        .canvas-wrapper { border: 2px solid #333; background: #222; overflow: auto; width: 100%; height: 60vh; border-radius: 12px; margin-bottom: 20px; }
+        canvas { display: block; margin: 0 auto; cursor: crosshair; }
+
+        .result-info { background: #1a1a1a; color: white; padding: 20px; border-radius: 12px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 15px; }
+        #downloadBtn { background: var(--success); color: white; border: none; padding: 15px 30px; border-radius: 10px; font-weight: bold; cursor: pointer; font-size: 18px; }
+        #downloadBtn:disabled { background: #444; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="card">
+        <h2 style="margin-top:0">📏 等身大パネル分割メーカー Pro v7</h2>
+        
+        <input type="file" id="imageInput" accept="image/*" style="margin-bottom:20px;">
+
+        <div class="step-container" id="stepControls">
+            <button class="step-btn active" data-step="0">頭の頂点</button>
+            <button class="step-btn" data-step="1">足元</button>
+            <button class="step-btn" data-step="2">左端</button>
+            <button class="step-btn" data-step="3">右端</button>
+        </div>
+
+        <div class="config-grid">
+            <div class="input-group"><label>目標身長 (cm)</label><input type="number" id="targetH" value="160"></div>
+            <div class="input-group"><label>のりしろ幅 (mm)</label><input type="number" id="margin" value="10"></div>
+        </div>
+
+        <div class="canvas-wrapper">
+            <canvas id="mainCanvas"></canvas>
+        </div>
+
+        <div class="result-info">
+            <div id="calcStatus">画像をアップして4点をクリックしてください</div>
+            <button id="downloadBtn" disabled>ZIPで保存（文字なし・高画質）</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('mainCanvas');
+    const ctx = canvas.getContext('2d');
+    const imageInput = document.getElementById('imageInput');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const stepBtns = document.querySelectorAll('.step-btn');
+    const targetHInput = document.getElementById('targetH');
+    const marginInput = document.getElementById('margin');
+    
+    let img = new Image();
+    let clicks = [null, null, null, null]; 
+    let currentStep = 0;
+
+    imageInput.onchange = (e) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            img.onload = () => {
+                canvas.width = img.width;
+                canvas.height = img.height;
+                clicks = [null, null, null, null];
+                currentStep = 0;
+                updateUI();
+                redraw();
+            };
+            img.src = ev.target.result;
+        };
+        reader.readAsDataURL(e.target.files[0]);
+    };
+
+    stepBtns.forEach(btn => {
+        btn.onclick = () => {
+            currentStep = parseInt(btn.dataset.step);
+            updateUI();
+        };
+    });
+
+    [targetHInput, marginInput].forEach(input => {
+        input.oninput = () => { redraw(); calculateEstimate(); };
+    });
+
+    canvas.onclick = (e) => {
+        if (!img.src) return;
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        clicks[currentStep] = { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY };
+        const nextStep = clicks.findIndex(c => c === null);
+        if (nextStep !== -1) currentStep = nextStep;
+        updateUI(); redraw(); calculateEstimate();
+    };
+
+    function updateUI() {
+        stepBtns.forEach((btn, i) => {
+            btn.classList.toggle('active', i === currentStep);
+            btn.classList.toggle('done', clicks[i] !== null);
+        });
+    }
+
+    function redraw() {
+        if (!img.src) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0);
+
+        // プレビュー用グリッド
+        if (!clicks.includes(null)) drawGrid();
+
+        const colors = ["#ff4757", "#2ed573", "#1e90ff", "#1e90ff"];
+        clicks.forEach((p, i) => {
+            if (!p) return;
+            ctx.setLineDash([5, 5]); ctx.strokeStyle = colors[i]; ctx.lineWidth = 2;
+            ctx.beginPath();
+            if (i < 2) { ctx.moveTo(0, p.y); ctx.lineTo(canvas.width, p.y); }
+            else { ctx.moveTo(p.x, 0); ctx.lineTo(p.x, canvas.height); }
+            ctx.stroke();
+            ctx.fillStyle = colors[i]; ctx.beginPath();
+            ctx.arc(p.x, p.y, Math.max(5, canvas.width * 0.005), 0, Math.PI * 2); ctx.fill();
+        });
+    }
+
+    function drawGrid() {
+        const heightCm = parseFloat(targetHInput.value);
+        const marginMm = parseFloat(marginInput.value);
+        const pxPerCm = Math.abs(clicks[1].y - clicks[0].y) / heightCm;
+        const pxPerMm = pxPerCm / 10;
+        const effW = (210 * pxPerMm) - (marginMm * pxPerMm * 2);
+        const effH = (297 * pxPerMm) - (marginMm * pxPerMm * 2);
+        const startX = Math.min(clicks[2].x, clicks[3].x);
+        const endX = Math.max(clicks[2].x, clicks[3].x);
+        const rows = Math.ceil(img.height / effH);
+        const cols = Math.ceil((endX - startX) / effW);
+        ctx.setLineDash([]); ctx.strokeStyle = "rgba(255, 0, 0, 0.4)"; ctx.lineWidth = 1;
+        for (let r = 0; r <= rows; r++) {
+            ctx.beginPath(); ctx.moveTo(startX, r * effH); ctx.lineTo(startX + (cols * effW), r * effH); ctx.stroke();
+        }
+        for (let c = 0; c <= cols; c++) {
+            ctx.beginPath(); ctx.moveTo(startX + (c * effW), 0); ctx.lineTo(startX + (c * effW), img.height); ctx.stroke();
+        }
+    }
+
+    function calculateEstimate() {
+        if (clicks.includes(null)) { downloadBtn.disabled = true; return; }
+        const pxPerCm = Math.abs(clicks[1].y - clicks[0].y) / parseFloat(targetHInput.value);
+        const printWpx = Math.abs(clicks[3].x - clicks[2].x);
+        const marginMm = parseFloat(marginInput.value);
+        const effWcm = 21 - (marginMm * 0.2);
+        const effHcm = 29.7 - (marginMm * 0.2);
+        const totalWcm = printWpx / pxPerCm;
+        const totalHcm = img.height / pxPerCm;
+        const cols = Math.ceil(totalWcm / effWcm);
+        const rows = Math.ceil(totalHcm / effHcm);
+        document.getElementById('calcStatus').innerHTML = `完成: <b>${totalWcm.toFixed(1)}x${totalHcm.toFixed(1)}cm</b> / <b>${cols * rows} 枚</b>`;
+        downloadBtn.disabled = false;
+    }
+
+    // ★修正ポイント：画像内には一切文字も枠も入れない★
+    downloadBtn.onclick = async () => {
+        const zip = new JSZip();
+        const heightCm = parseFloat(targetHInput.value);
+        const marginMm = parseFloat(marginInput.value);
+        const pxPerCm = Math.abs(clicks[1].y - clicks[0].y) / heightCm;
+        const pxPerMm = pxPerCm / 10;
+        const startX = Math.min(clicks[2].x, clicks[3].x);
+        const endX = Math.max(clicks[2].x, clicks[3].x);
+        const a4Wpx = 210 * pxPerMm;
+        const a4Hpx = 297 * pxPerMm;
+        const marginPx = marginMm * pxPerMm;
+        const effW = a4Wpx - (marginPx * 2);
+        const effH = a4Hpx - (marginPx * 2);
+        const cols = Math.ceil((endX - startX) / effW);
+        const rows = Math.ceil(img.height / effH);
+
+        downloadBtn.innerText = "生成中...";
+        downloadBtn.disabled = true;
+
+        for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+                const pCanvas = document.createElement('canvas');
+                pCanvas.width = a4Wpx; pCanvas.height = a4Hpx;
+                const pCtx = pCanvas.getContext('2d');
+                pCtx.fillStyle = "white"; 
+                pCtx.fillRect(0, 0, a4Wpx, a4Hpx);
+                // 純粋に画像だけを中央（のりしろの内側）に配置
+                pCtx.drawImage(img, startX + (c * effW), r * effH, effW, effH, marginPx, marginPx, effW, effH);
+                
+                // ファイル名に位置情報を入れることで、画像内を汚さない
+                const data = pCanvas.toDataURL('image/jpeg', 0.95).split(',')[1];
+                zip.file(`row${r+1}_col${c+1}.jpg`, data, {base64: true});
+            }
+        }
+        const content = await zip.generateAsync({type:"blob"});
+        saveAs(content, "life_size_panel.zip");
+        downloadBtn.innerText = "ZIPで保存（文字なし・高画質）";
+        downloadBtn.disabled = false;
+    };
+</script>
+</body>
+</html>
