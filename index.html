@@ -7,7 +7,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
     <style>
-        :root { --primary: #007bff; --success: #28a745; }
+        :root { --primary: #007bff; --success: #28a745; --pet: #ffb703; --pet-dark: #fb8500; }
         body { font-family: sans-serif; margin: 0; background: #f0f2f5; color: #333; }
         .container { max-width: 1000px; margin: 0 auto; padding: 20px; }
         .card { background: white; padding: 25px; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
@@ -29,6 +29,80 @@
         .result-info { background: #1a1a1a; color: white; padding: 20px; border-radius: 12px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 15px; }
         #downloadBtn { background: var(--success); color: white; border: none; padding: 15px 30px; border-radius: 10px; font-weight: bold; cursor: pointer; font-size: 18px; }
         #downloadBtn:disabled { background: #444; cursor: not-allowed; }
+
+        .pet-hatch {
+            margin: 18px 0 24px;
+            padding: 16px;
+            border: 2px dashed rgba(251, 133, 0, 0.45);
+            border-radius: 16px;
+            background: linear-gradient(135deg, #fff8e6 0%, #ffffff 60%);
+            display: grid;
+            grid-template-columns: auto 1fr auto;
+            gap: 14px;
+            align-items: center;
+        }
+        .pet-avatar {
+            width: 72px;
+            height: 72px;
+            border-radius: 50% 50% 46% 46%;
+            background: var(--pet);
+            position: relative;
+            display: grid;
+            place-items: center;
+            font-size: 34px;
+            box-shadow: inset -8px -10px rgba(251, 133, 0, 0.28), 0 8px 18px rgba(251, 133, 0, 0.2);
+            transition: transform 0.3s ease, border-radius 0.3s ease;
+            animation: petBob 2.4s ease-in-out infinite;
+        }
+        .pet-avatar::before,
+        .pet-avatar::after {
+            content: "";
+            position: absolute;
+            top: 23px;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #333;
+            box-shadow: 0 0 0 2px rgba(255,255,255,0.35);
+        }
+        .pet-avatar::before { left: 22px; }
+        .pet-avatar::after { right: 22px; }
+        .pet-avatar.hatched {
+            border-radius: 42% 42% 48% 48%;
+            transform: rotate(-2deg) scale(1.03);
+        }
+        .pet-avatar.hatched::before,
+        .pet-avatar.hatched::after { top: 21px; }
+        .pet-mouth {
+            position: absolute;
+            top: 40px;
+            width: 18px;
+            height: 9px;
+            border-bottom: 3px solid #333;
+            border-radius: 0 0 18px 18px;
+        }
+        .pet-copy { min-width: 0; }
+        .pet-copy strong { display: block; margin-bottom: 4px; color: #8a4b00; }
+        .pet-copy p { margin: 0; line-height: 1.5; }
+        #hatchPetBtn {
+            background: var(--pet-dark);
+            color: white;
+            border: none;
+            border-radius: 999px;
+            padding: 12px 18px;
+            font-weight: bold;
+            cursor: pointer;
+            box-shadow: 0 6px 12px rgba(251, 133, 0, 0.22);
+        }
+        #hatchPetBtn:hover { filter: brightness(1.05); }
+        @keyframes petBob {
+            0%, 100% { translate: 0 0; }
+            50% { translate: 0 -5px; }
+        }
+        @media (max-width: 640px) {
+            .pet-hatch { grid-template-columns: auto 1fr; }
+            #hatchPetBtn { grid-column: 1 / -1; width: 100%; }
+        }
     </style>
 </head>
 <body>
@@ -51,6 +125,15 @@
             <div class="input-group"><label>のりしろ幅 (mm)</label><input type="number" id="margin" value="10"></div>
         </div>
 
+        <div class="pet-hatch" aria-live="polite">
+            <div class="pet-avatar" id="petAvatar" aria-hidden="true">🥚<span class="pet-mouth"></span></div>
+            <div class="pet-copy">
+                <strong id="petName">たまごペット</strong>
+                <p id="petMessage">クリックして作業を見守るパネルペットを孵化させましょう。</p>
+            </div>
+            <button type="button" id="hatchPetBtn">ペットを孵化</button>
+        </div>
+
         <div class="canvas-wrapper">
             <canvas id="mainCanvas"></canvas>
         </div>
@@ -70,10 +153,22 @@
     const stepBtns = document.querySelectorAll('.step-btn');
     const targetHInput = document.getElementById('targetH');
     const marginInput = document.getElementById('margin');
+    const hatchPetBtn = document.getElementById('hatchPetBtn');
+    const petAvatar = document.getElementById('petAvatar');
+    const petName = document.getElementById('petName');
+    const petMessage = document.getElementById('petMessage');
     
     let img = new Image();
     let clicks = [null, null, null, null]; 
     let currentStep = 0;
+    let petHatched = false;
+
+    const petTips = [
+        '頭の頂点から足元までを指定すると、実寸スケールを計算できます。',
+        '左右の端は印刷したい範囲に合わせて少し余裕を持たせるのがおすすめです。',
+        'のりしろ幅を広げるほど貼り合わせやすくなりますが、必要枚数は増えます。',
+        'ZIP内のファイル名に row / col が入るので、左上から順に並べてください。'
+    ];
 
     imageInput.onchange = (e) => {
         const reader = new FileReader();
@@ -98,6 +193,15 @@
         };
     });
 
+    hatchPetBtn.onclick = () => {
+        petHatched = !petHatched;
+        petAvatar.classList.toggle('hatched', petHatched);
+        petAvatar.firstChild.textContent = petHatched ? '🐣' : '🥚';
+        petName.textContent = petHatched ? 'パネピヨ' : 'たまごペット';
+        hatchPetBtn.textContent = petHatched ? 'たまごに戻す' : 'ペットを孵化';
+        updatePetMessage();
+    };
+
     [targetHInput, marginInput].forEach(input => {
         input.oninput = () => { redraw(); calculateEstimate(); };
     });
@@ -118,6 +222,24 @@
             btn.classList.toggle('active', i === currentStep);
             btn.classList.toggle('done', clicks[i] !== null);
         });
+        updatePetMessage();
+    }
+
+    function updatePetMessage() {
+        if (!petHatched) {
+            petMessage.textContent = 'クリックして作業を見守るパネルペットを孵化させましょう。';
+            return;
+        }
+        const completed = clicks.filter(Boolean).length;
+        if (!img.src) {
+            petMessage.textContent = 'まず画像をアップロードしてください。準備ができたら一緒に4点を確認します。';
+            return;
+        }
+        if (completed < clicks.length) {
+            petMessage.textContent = `${completed}/4 点完了。${petTips[currentStep]}`;
+            return;
+        }
+        petMessage.textContent = '4点そろいました！プレビューを確認して、問題なければZIPで保存しましょう。';
     }
 
     function redraw() {
